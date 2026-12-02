@@ -34,7 +34,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import { Building2, Plus, Search, Download, FileText, Share2, Edit, Trash2, AlertCircle, Receipt, Wallet, CheckCircle2, Mail, Calculator, Archive, ArchiveRestore, Repeat } from "lucide-react"
+import { Building2, Plus, Search, Download, FileText, FileCheck2, Share2, Edit, Trash2, AlertCircle, Receipt, Wallet, CheckCircle2, Mail, Calculator, Archive, ArchiveRestore, Repeat } from "lucide-react"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { formatCurrency, formatPhoneForWhatsApp } from "@/lib/utils"
 import {
@@ -48,6 +48,7 @@ import {
   generarTransaccionesMensuales,
   obtenerSaldosCuentaCorriente,
   getTransaccionesByApartamento,
+  getCreditosPendientes,
   type Transaccion,
   mensajeDeError,
 } from "@/lib/database"
@@ -56,6 +57,7 @@ import {
   generatePropietarioPDF,
   generateInquilinoPDF,
 } from "@/lib/pdf"
+import { generateConstanciaDeudaPDF, type MovimientoConstancia, type PerfilConstancia } from "@/lib/libre-deuda-pdf"
 import { savePDFWithDialog } from "@/lib/save-pdf"
 import { exportToExcel } from "@/lib/excel-export"
 import { toast } from "@/hooks/use-toast"
@@ -515,6 +517,78 @@ export function ApartamentosClient({ initialApartamentos, initialSaldos }: Props
     }
   }, [saldos])
 
+  // Constancia de deuda ("libre de deuda") de la unidad: incluye los perfiles
+  // activos y, como la deuda de gastos comunes sigue a la unidad, también los
+  // perfiles anteriores (archivados) que hayan quedado con saldo pendiente.
+  const handleGenerarConstanciaDeuda = useCallback(async (grupo: ApartamentoAgrupado) => {
+    try {
+      const saldosActuales = await obtenerSaldosCuentaCorriente()
+      setSaldos(saldosActuales)
+
+      const todos = [grupo.propietario, grupo.inquilino, ...grupo.archivados].filter(
+        (a): a is Apartamento => !!a
+      )
+      let incluidos = todos.filter(
+        (a) => a.activo !== false || Math.abs(saldosActuales[a.id] || 0) > 0.005
+      )
+      if (incluidos.length === 0) incluidos = todos.slice(0, 1)
+      // Activos primero; dentro de cada grupo, propietario antes que inquilino
+      incluidos.sort((a, b) =>
+        Number(a.activo === false) - Number(b.activo === false) ||
+        Number(a.tipoOcupacion === "INQUILINO") - Number(b.tipoOcupacion === "INQUILINO")
+      )
+
+      const perfiles: PerfilConstancia[] = []
+      const movimientos: MovimientoConstancia[] = []
+
+      for (const apt of incluidos) {
+        const [creditosPendientes, transacciones] = await Promise.all([
+          getCreditosPendientes(apt.id),
+          getTransaccionesByApartamento(apt.id),
+        ])
+        perfiles.push({
+          tipoOcupacion: apt.tipoOcupacion,
+          archivado: apt.activo === false,
+          nombre: apt.contactoNombre ? nombreCompleto(apt) : null,
+          celular: apt.contactoCelular,
+          email: apt.contactoEmail,
+          cuotaMensual: apt.gastosComunes + apt.fondoReserva + (apt.otrosGastos || 0),
+          saldo: saldosActuales[apt.id] || 0,
+          creditosPendientes: creditosPendientes.map((c) => ({
+            fecha: c.fecha,
+            categoria: c.categoria,
+            pendiente: c.pendiente,
+          })),
+        })
+        for (const t of transacciones) {
+          if (t.tipo !== "VENTA_CREDITO" && t.tipo !== "RECIBO_PAGO") continue
+          movimientos.push({
+            fecha: t.fecha,
+            tipo: t.tipo,
+            categoria: t.categoria,
+            descripcion: t.descripcion,
+            monto: t.monto,
+            perfil: apt.tipoOcupacion,
+            createdAt: t.createdAt,
+          })
+        }
+      }
+
+      const result = generateConstanciaDeudaPDF({
+        numero: grupo.numero,
+        piso: grupo.piso,
+        perfiles,
+        movimientos,
+        fechaEmision: new Date(),
+      })
+      const saved = await savePDFWithDialog(result)
+      if (saved) toast({ title: "Constancia guardada", description: `Constancia de deuda del Apto ${grupo.numero} guardada correctamente`, variant: "success" })
+    } catch (error) {
+      console.error("Error al generar constancia de deuda:", error)
+      toast({ title: "Error", description: "No se pudo generar la constancia de deuda", variant: "destructive" })
+    }
+  }, [])
+
   const handleShareWhatsApp = useCallback(async (apt: Apartamento) => {
     const saldoActual = saldos[apt.id] || 0
     const contacto = apt.contactoNombre ? `${apt.contactoNombre} ${apt.contactoApellido || ''}`.trim() : 'Sin contacto'
@@ -735,7 +809,16 @@ export function ApartamentosClient({ initialApartamentos, initialSaldos }: Props
                         <p className="text-xs text-slate-500">Piso {grupo.piso || 'N/A'}</p>
                       </div>
                     </div>
-                    <div className="flex gap-1">
+                    <div className="flex items-center gap-1">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-6 w-6 p-0 text-emerald-600 hover:bg-emerald-100"
+                        onClick={() => handleGenerarConstanciaDeuda(grupo)}
+                        title="Constancia de deuda (libre de deuda)"
+                      >
+                        <FileCheck2 className="h-3.5 w-3.5" />
+                      </Button>
                       {grupo.propietario && (mostrarArchivados || grupo.propietario.activo !== false) && (
                         <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-100 text-blue-700">P</span>
                       )}
