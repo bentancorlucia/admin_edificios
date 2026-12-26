@@ -9,7 +9,37 @@ export interface BackupResult {
   filePath?: string
   error?: string
   timestamp?: string
+  // Adjuntos (carpeta "archivos" de la app) copiados en este respaldo / existentes en total
+  archivosCopiados?: number
+  archivosTotal?: number
+  // La base se respaldó, pero hubo un problema con los adjuntos
+  advertencia?: string
 }
+
+// Carpeta de adjuntos de la app (AppData/archivos). Se respalda en una carpeta con el
+// mismo nombre dentro del destino del respaldo, junto a los backup_*.db.
+const CARPETA_ARCHIVOS = 'archivos'
+
+// Copia a destinoDir los archivos de origenDir que todavía no estén allí. Los adjuntos
+// llevan un timestamp único en el nombre, así que un archivo con el mismo nombre ya es
+// el mismo: nunca se sobrescribe ni se borra nada. Solo toma archivos del primer nivel
+// (la subcarpeta "documentos" son copias temporales de documentos guardados en la base).
+async function sincronizarArchivos(origenDir: string, destinoDir: string): Promise<{ copiados: number; total: number }> {
+  if (!(await exists(origenDir))) return { copiados: 0, total: 0 }
+  const entradas = (await readDir(origenDir)).filter((e) => e.isFile && e.name)
+  if (entradas.length === 0) return { copiados: 0, total: 0 }
+  if (!(await exists(destinoDir))) await mkdir(destinoDir, { recursive: true })
+  let copiados = 0
+  for (const entrada of entradas) {
+    const destino = await join(destinoDir, entrada.name)
+    if (await exists(destino)) continue
+    await copyFile(await join(origenDir, entrada.name), destino)
+    copiados++
+  }
+  return { copiados, total: entradas.length }
+}
+
+const carpetaDe = (ruta: string) => ruta.replace(/[\\/][^\\/]*$/, '')
 
 export interface DriveStatus {
   detected: boolean
@@ -38,10 +68,25 @@ export async function createBackup(destinoPath: string): Promise<BackupResult> {
 
     await copyFile(dbPath, destFile)
 
+    // Adjuntos: si fallan, el respaldo de la base igual quedó hecho; se avisa aparte.
+    let archivos = { copiados: 0, total: 0 }
+    let advertencia: string | undefined
+    try {
+      archivos = await sincronizarArchivos(
+        await join(await appDataDir(), CARPETA_ARCHIVOS),
+        await join(destinoPath, CARPETA_ARCHIVOS)
+      )
+    } catch (error) {
+      advertencia = `La base se respaldó, pero no se pudieron copiar los archivos adjuntos: ${String(error)}`
+    }
+
     return {
       success: true,
       filePath: destFile,
-      timestamp: now.toLocaleString('es-ES')
+      timestamp: now.toLocaleString('es-ES'),
+      archivosCopiados: archivos.copiados,
+      archivosTotal: archivos.total,
+      advertencia,
     }
   } catch (error) {
     return { success: false, error: String(error) }
@@ -280,6 +325,9 @@ export interface RestoreResult {
   error?: string
   restoredFrom?: string
   preRestoreBackupPath?: string
+  // Adjuntos traídos desde la carpeta "archivos" que está junto al respaldo
+  archivosRestaurados?: number
+  advertencia?: string
 }
 
 const SQLITE_HEADER = "SQLite format 3 "
@@ -370,10 +418,23 @@ export async function restoreBackup(sourcePath: string): Promise<RestoreResult> 
     // 4. Sobrescribir la DB con el archivo origen
     await copyFile(sourcePath, dbPath)
 
+    // 5. Traer los adjuntos que falten desde la carpeta "archivos" junto al respaldo.
+    //    No se sobrescribe ni se borra ningún adjunto existente.
+    let archivosRestaurados = 0
+    let advertencia: string | undefined
+    try {
+      const origenArchivos = await join(carpetaDe(sourcePath), CARPETA_ARCHIVOS)
+      archivosRestaurados = (await sincronizarArchivos(origenArchivos, await join(appData, CARPETA_ARCHIVOS))).copiados
+    } catch (error) {
+      advertencia = `La base se restauró, pero no se pudieron recuperar los archivos adjuntos: ${String(error)}`
+    }
+
     return {
       success: true,
       restoredFrom: sourcePath,
       preRestoreBackupPath,
+      archivosRestaurados,
+      advertencia,
     }
   } catch (error) {
     return { success: false, error: `Error al restaurar: ${String(error)}` }

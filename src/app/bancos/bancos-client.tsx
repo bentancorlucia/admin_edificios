@@ -478,10 +478,23 @@ export function BancosClient({ initialCuentas, recibosNoVinculados, servicios, p
     }
   }
 
-  // Abrir archivo con la aplicación predeterminada del sistema
+  // Abrir archivo con la aplicación predeterminada del sistema.
+  // Se busca por nombre en la carpeta "archivos" actual de la app (y no por la ruta
+  // absoluta guardada), así sigue funcionando si cambió el usuario o la carpeta de
+  // datos. Si el archivo no está, se avisa en la app en lugar de dejar que Windows
+  // muestre "no puede encontrar el archivo".
   const handleOpenFile = async (filePath: string) => {
+    const nombre = filePath.split(/[/\\]/).pop() || ""
     try {
-      await openPath(filePath)
+      if (!nombre || !(await exists(`archivos/${nombre}`, { baseDir: BaseDirectory.AppData }))) {
+        toast({
+          title: "Archivo no encontrado",
+          description: `"${nombre.replace(/^\d+_/, "")}" ya no está en la carpeta de archivos de la app. Para volver a adjuntarlo, editá el movimiento y usá "Seleccionar archivo".`,
+          variant: "destructive",
+        })
+        return
+      }
+      await openPath(await join(await appDataDir(), "archivos", nombre))
     } catch (error) {
       console.error("Error abriendo archivo:", error)
       toast({

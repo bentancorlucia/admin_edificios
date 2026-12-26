@@ -46,6 +46,14 @@ import {
   type RestoreResult,
 } from "@/lib/backup"
 
+// Texto sobre los adjuntos copiados, para el aviso de respaldo exitoso
+function textoAdjuntosRespaldo(r: BackupResult): string {
+  if (r.advertencia) return ` ${r.advertencia}`
+  if (!r.archivosTotal) return ""
+  if (r.archivosCopiados) return ` Se copiaron ${r.archivosCopiados} archivo(s) adjunto(s) nuevo(s) a la carpeta "archivos".`
+  return ` Los ${r.archivosTotal} archivos adjuntos ya estaban respaldados.`
+}
+
 export function RespaldosClient() {
   const [driveStatus, setDriveStatus] = useState<DriveStatus | null>(null)
   const [loading, setLoading] = useState(true)
@@ -309,7 +317,7 @@ export function RespaldosClient() {
                   </AlertTitle>
                   <AlertDescription>
                     {backupResult.success
-                      ? `Archivo guardado. Google Drive lo sincronizará automáticamente.`
+                      ? `Archivo guardado. Google Drive lo sincronizará automáticamente.${textoAdjuntosRespaldo(backupResult)}`
                       : backupResult.error}
                   </AlertDescription>
                 </Alert>
@@ -403,7 +411,7 @@ export function RespaldosClient() {
                       </AlertTitle>
                       <AlertDescription>
                         {backupResult.success
-                          ? `Archivo guardado en la ruta personalizada.`
+                          ? `Archivo guardado en la ruta personalizada.${textoAdjuntosRespaldo(backupResult)}`
                           : backupResult.error}
                       </AlertDescription>
                     </Alert>
@@ -563,7 +571,7 @@ export function RespaldosClient() {
                   <AlertCircle className="h-4 w-4" />
                   <AlertTitle>Esto reemplazará la base de datos actual</AlertTitle>
                   <AlertDescription>
-                    Todos los datos actuales se reemplazarán con los del respaldo. Antes de hacerlo se creará un backup automático "pre-restore" de la DB actual en el AppData de la app.
+                    Todos los datos actuales se reemplazarán con los del respaldo. Antes de hacerlo se creará un backup automático "pre-restore" de la DB actual en el AppData de la app. Si junto al respaldo hay una carpeta &quot;archivos&quot;, se recuperan los adjuntos que falten (no se reemplaza ninguno existente).
                     <br /><br />
                     <strong>La aplicación se reiniciará automáticamente</strong> al completar la restauración.
                   </AlertDescription>
@@ -589,6 +597,17 @@ export function RespaldosClient() {
                     <AlertTitle>Restauración exitosa</AlertTitle>
                     <AlertDescription>
                       La DB fue restaurada correctamente. La app se reiniciará en unos segundos…
+                      {restoreResult.advertencia ? (
+                        <>
+                          <br /><br />
+                          <span className="text-amber-700">{restoreResult.advertencia}</span>
+                        </>
+                      ) : !!restoreResult.archivosRestaurados && (
+                        <>
+                          <br /><br />
+                          Se recuperaron {restoreResult.archivosRestaurados} archivo(s) adjunto(s) del respaldo.
+                        </>
+                      )}
                       {restoreResult.preRestoreBackupPath && (
                         <>
                           <br /><br />
@@ -653,6 +672,11 @@ export function RespaldosClient() {
           <p>
             <strong>¿Cómo funciona?</strong> Los respaldos se guardan en tu carpeta de Google Drive.
             Google Drive Desktop sincroniza automáticamente estos archivos a la nube.
+          </p>
+          <p>
+            <strong>Archivos adjuntos:</strong> cada respaldo copia también los comprobantes adjuntos
+            a la carpeta &quot;archivos&quot;, junto a los respaldos de la base. Solo se agregan los nuevos.
+            Al restaurar, los adjuntos que falten se recuperan desde esa carpeta.
           </p>
           <p>
             <strong>Ventajas:</strong> Historial de versiones automático, 15 GB de espacio gratuito,
